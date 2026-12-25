@@ -1,4 +1,4 @@
-name: Android CI & Release Build
+name: ARMv8 Android CI & Signed Release
 
 on:
   push:
@@ -17,8 +17,9 @@ permissions:
   contents: write
 
 jobs:
-  # Runs automatically on every push & PR to verify code + tests
+  # Runs on every push & PR to verify unit/Robolectric tests and debug compilation
   test:
+    name: Test & Debug Check
     runs-on: ubuntu-24.04
 
     steps:
@@ -41,7 +42,7 @@ jobs:
               base64 --decode debug.keystore.base64 > debug.keystore
               echo "Decoded debug.keystore from debug.keystore.base64"
             else
-              keytool -genkeypair -v -keystore debug.keystore -storepass android \
+              keytool -genkeypair -noprompt -keystore debug.keystore -storepass android \
                 -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
                 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
               echo "Generated ephemeral debug.keystore via keytool"
@@ -58,11 +59,12 @@ jobs:
         if: always()
         run: rm -f debug.keystore
 
-  # Builds, aligns, signs (auto-detecting alias or using KEY_ALIAS secret), verifies ARMv8-only ABI & publishes release APK
-  # Uses ubuntu-24.04 (x86_64) because Android SDK aapt2/zipalign are x86_64 Linux binaries; output APK is strictly arm64-v8a (ARMv8).
+  # Runs on push to main/master, v* tags, and manual workflow_dispatch.
+  # Builds on ubuntu-24.04 (Android SDK aapt2/zipalign are x86_64 binaries); outputs strictly ARMv8 (arm64-v8a) APK.
   release:
+    name: Build ARMv8 (arm64-v8a) Release APK & Publish
     needs: test
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
 
     steps:
@@ -78,7 +80,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Validate signing secrets & decode keystore
+      - name: Prepare signing keystore (auto-detects alias or uses KEY_ALIAS secret)
         id: keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -86,50 +88,84 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS_SECRET: ${{ secrets.KEY_ALIAS }}
         run: |
+          VERSION=$(awk -F'"' '/versionName =/{print $2; exit}' app/build.gradle.kts)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          KS_GRAD="${{ github.workspace }}/my-upload-key.jks"
+          KS_ORIG="${RUNNER_TEMP}/orig-upload-key.jks"
+
           if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::Missing required signing secrets: KEYSTORE_BASE64, STORE_PASSWORD, and/or KEY_PASSWORD."
-            echo "Add them in GitHub -> Settings -> Secrets and variables -> Actions before releasing."
-            exit 1
+            if [ "${{ startsWith(github.ref, 'refs/tags/v') }}" = "true" ]; then
+              echo "::error::Tag release requires signing secrets: KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD."
+              echo "Add them in GitHub -> Settings -> Secrets and variables -> Actions, then re-run this release."
+              exit 1
+            fi
+            echo "::warning::Signing secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not set yet. Building an UNSIGNED ARMv8 release APK artifact only (will NOT publish to GitHub Releases)."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "build_store_pass=ephemeralpass123" >> "$GITHUB_OUTPUT"
+            echo "build_key_pass=ephemeralpass123" >> "$GITHUB_OUTPUT"
+            # Generate throwaway keystore solely so Gradle can finish packaging; signature is stripped immediately afterward.
+            keytool -genkeypair -noprompt -keystore "$KS_GRAD" -storepass ephemeralpass123 \
+              -alias upload -keypass ephemeralpass123 -keyalg RSA -keysize 2048 \
+              -validity 1 -dname "CN=Unsigned Build Temp,O=CI,C=US"
+            exit 0
           fi
-          KS_PATH="${{ github.workspace }}/my-upload-key.jks"
-          echo "$KEYSTORE_BASE64" | base64 --decode > "$KS_PATH"
-          chmod 600 "$KS_PATH"
+
+          # Decode user's real upload keystore
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KS_ORIG"
+          chmod 600 "$KS_ORIG"
 
           if [ -n "$KEY_ALIAS_SECRET" ]; then
             ALIAS="$KEY_ALIAS_SECRET"
           else
-            # Auto-detect the single PrivateKeyEntry alias if KEY_ALIAS secret is not set
-            DETECTED_ALIASES=$(keytool -list -v -keystore "$KS_PATH" -storepass "$STORE_PASSWORD" \
-              | awk '/Alias name:/{a=$3} /Entry type: PrivateKeyEntry/{print a}')
-            COUNT=$(echo "$DETECTED_ALIASES" | grep -c . || true)
+            # Auto-detect the single PrivateKeyEntry alias if KEY_ALIAS secret is unset
+            DETECTED_ALIASES=$(keytool -list -v -keystore "$KS_ORIG" -storepass:env STORE_PASSWORD \
+              | awk -F': ' '/^Alias name:/{a=$2} /^Entry type: PrivateKeyEntry/{print a}')
+            COUNT=$(printf '%s\n' "$DETECTED_ALIASES" | grep -c . || true)
             if [ "$COUNT" -ne 1 ]; then
-              echo "::error::Could not uniquely auto-detect KEY_ALIAS (found $COUNT key entries). Set the KEY_ALIAS secret explicitly."
+              echo "::error::Could not uniquely auto-detect KEY_ALIAS (found $COUNT PrivateKeyEntry aliases). Set the KEY_ALIAS secret explicitly."
               exit 1
             fi
             ALIAS="$DETECTED_ALIASES"
           fi
 
-          # Verify the resolved alias actually exists in the keystore
-          keytool -list -alias "$ALIAS" -keystore "$KS_PATH" -storepass "$STORE_PASSWORD" > /dev/null
+          # Verify the alias exists in the original keystore
+          keytool -list -alias "$ALIAS" -keystore "$KS_ORIG" -storepass:env STORE_PASSWORD > /dev/null
+
+          # Re-alias into a temporary runner copy as 'upload' so Gradle's signingConfigs.release works with ANY key alias
+          rm -f "$KS_GRAD"
+          keytool -importkeystore -noprompt \
+            -srckeystore "$KS_ORIG" -srcstorepass:env STORE_PASSWORD \
+            -srcalias "$ALIAS" -srckeypass:env KEY_PASSWORD \
+            -destkeystore "$KS_GRAD" -deststorepass:env STORE_PASSWORD \
+            -destalias upload -destkeypass:env KEY_PASSWORD \
+            -deststoretype PKCS12
+          chmod 600 "$KS_GRAD"
+
+          echo "signed=true" >> "$GITHUB_OUTPUT"
           echo "alias=$ALIAS" >> "$GITHUB_OUTPUT"
-          echo "ks_path=$KS_PATH" >> "$GITHUB_OUTPUT"
-          echo "Verified keystore alias: $ALIAS"
+          echo "orig_ks_path=$KS_ORIG" >> "$GITHUB_OUTPUT"
+          echo "Verified real upload keystore alias: $ALIAS"
 
-      - name: Build ARMv8-optimized release APK (R8 minify + shrinkResources + arm64-v8a)
+      - name: Build ARMv8 (arm64-v8a) optimized release APK (R8 + shrinkResources)
         env:
-          KEYSTORE_PATH: ${{ steps.keystore.outputs.ks_path }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ steps.keystore.outputs.signed == 'true' && secrets.STORE_PASSWORD || steps.keystore.outputs.build_store_pass }}
+          KEY_PASSWORD: ${{ steps.keystore.outputs.signed == 'true' && secrets.KEY_PASSWORD || steps.keystore.outputs.build_key_pass }}
           GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseG1GC"
-        run: ./gradlew :app:assembleRelease -x validateSigningRelease --stacktrace
+        run: ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Zipalign, sign with verified alias & verify ARMv8-only APK
-        id: sign
+      - name: Verify ARMv8 (arm64-v8a), 16KB page-align, sign & verify APK
+        id: pack
         env:
+          IS_SIGNED: ${{ steps.keystore.outputs.signed }}
+          VERSION: ${{ steps.keystore.outputs.version }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          REF_NAME: ${{ github.ref_name }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ steps.keystore.outputs.alias }}
-          KS_PATH: ${{ steps.keystore.outputs.ks_path }}
+          ORIG_KS_PATH: ${{ steps.keystore.outputs.orig_ks_path }}
         run: |
           BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/"* | sort -V | tail -n 1)
           ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
@@ -141,73 +177,127 @@ jobs:
             exit 1
           fi
 
-          VERSION=$(awk -F'"' '/versionName =/{print $2; exit}' app/build.gradle.kts)
-          ALIGNED_APK="app/build/outputs/apk/release/aligned.apk"
-          OUT_APK="app/build/outputs/apk/release/i2p-browser-v${VERSION}-arm64-v8a.apk"
-
-          "$ZIPALIGN" -f -p 4 "$RAW_APK" "$ALIGNED_APK"
-          "$APKSIGNER" sign \
-            --ks "$KS_PATH" \
-            --ks-key-alias "$KEY_ALIAS" \
-            --ks-pass "env:STORE_PASSWORD" \
-            --key-pass "env:KEY_PASSWORD" \
-            --v1-signing-enabled true \
-            --v2-signing-enabled true \
-            --v3-signing-enabled true \
-            --out "$OUT_APK" \
-            "$ALIGNED_APK"
-
-          rm -f "$ALIGNED_APK"
-          if [ "$RAW_APK" != "$OUT_APK" ]; then rm -f "$RAW_APK"; fi
-
-          # Mandatory ARMv8 ABI check: fail loudly if any non-arm64-v8a native library is packaged
-          NON_ARM64=$(unzip -l "$OUT_APK" | awk '{print $4}' | grep '^lib/' | grep -v '^lib/arm64-v8a/' || true)
+          # 1. Strict ARMv8-only ABI verification (reject armeabi-v7a, x86, x86_64)
+          NON_ARM64=$(unzip -l "$RAW_APK" | awk '{print $4}' | grep '^lib/' | grep -v '^lib/arm64-v8a/' || true)
           if [ -n "$NON_ARM64" ]; then
             echo "::error::Found non-ARMv8 native libraries in release APK:"
             echo "$NON_ARM64"
             exit 1
           fi
-          ARM64_LIBS=$(unzip -l "$OUT_APK" | awk '{print $4}' | grep '^lib/arm64-v8a/' || true)
-          echo "Verified ARMv8-only native libraries:"
-          echo "${ARM64_LIBS:-'(none)'}"
 
-          # Mandatory alignment + signature verification
-          "$ZIPALIGN" -c -p 4 "$OUT_APK"
-          "$APKSIGNER" verify --verbose --print-certs "$OUT_APK"
+          SO_DIR="${RUNNER_TEMP}/arm64_so_check"
+          rm -rf "$SO_DIR" && mkdir -p "$SO_DIR"
+          ARM64_LIBS=$(unzip -l "$RAW_APK" | awk '{print $4}' | grep '^lib/arm64-v8a/.*\.so$' || true)
+          echo "=== Verifying ELF ARMv8 (aarch64) native libraries ==="
+          if [ -n "$ARM64_LIBS" ]; then
+            unzip -q -o "$RAW_APK" 'lib/arm64-v8a/*.so' -d "$SO_DIR"
+            for so in $(find "$SO_DIR" -name '*.so' | sort); do
+              INFO=$(file "$so")
+              echo "  $INFO"
+              if ! echo "$INFO" | grep -qi 'ARM aarch64'; then
+                echo "::error::Native library is NOT 64-bit ARMv8 (aarch64): $INFO"
+                exit 1
+              fi
+            done
+          else
+            echo "  (no native .so libraries packaged)"
+          fi
+          rm -rf "$SO_DIR"
+
+          # 2. Choose 16 KB page alignment (-P 16) for Android 15+/16+ ARMv8 devices if supported, else 4 KB (-p)
+          if "$ZIPALIGN" 2>&1 | grep -q '\-P <pagesize_kb>'; then
+            ALIGN_FLAG="-P 16"
+            ALIGN_LABEL="16 KB page-aligned (-P 16)"
+          else
+            ALIGN_FLAG="-p"
+            ALIGN_LABEL="4 KB page-aligned (-p)"
+          fi
+
+          if [ "$IS_SIGNED" = "true" ]; then
+            ALIGNED_APK="app/build/outputs/apk/release/aligned.apk"
+            OUT_APK="app/build/outputs/apk/release/i2p-browser-v${VERSION}-arm64-v8a.apk"
+
+            # shellcheck disable=SC2086
+            "$ZIPALIGN" -f $ALIGN_FLAG 4 "$RAW_APK" "$ALIGNED_APK"
+            "$APKSIGNER" sign \
+              --ks "$ORIG_KS_PATH" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass "env:STORE_PASSWORD" \
+              --key-pass "env:KEY_PASSWORD" \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$OUT_APK" \
+              "$ALIGNED_APK"
+
+            rm -f "$ALIGNED_APK"
+            if [ "$RAW_APK" != "$OUT_APK" ]; then rm -f "$RAW_APK"; fi
+
+            # Mandatory alignment + signature verification
+            # shellcheck disable=SC2086
+            "$ZIPALIGN" -c $ALIGN_FLAG 4 "$OUT_APK"
+            CERT_OUT=$("$APKSIGNER" verify --verbose --print-certs "$OUT_APK")
+            echo "$CERT_OUT"
+            CERT_SHA256=$(echo "$CERT_OUT" | awk -F': ' '/certificate SHA-256 digest:/{print $2; exit}')
+            SIGN_STATUS="SIGNED (v1/v2/v3 verified, alias: \`$KEY_ALIAS\`, cert SHA-256: \`$CERT_SHA256\`)"
+          else
+            # Strip throwaway CI signature completely so artifact is unambiguously UNSIGNED
+            STRIPPED_APK="app/build/outputs/apk/release/stripped.apk"
+            OUT_APK="app/build/outputs/apk/release/i2p-browser-v${VERSION}-arm64-v8a-UNSIGNED.apk"
+            cp "$RAW_APK" "$STRIPPED_APK"
+            zip -q -d "$STRIPPED_APK" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/MANIFEST.MF' || true
+            # shellcheck disable=SC2086
+            "$ZIPALIGN" -f $ALIGN_FLAG 4 "$STRIPPED_APK" "$OUT_APK"
+            rm -f "$STRIPPED_APK" "$RAW_APK"
+            # shellcheck disable=SC2086
+            "$ZIPALIGN" -c $ALIGN_FLAG 4 "$OUT_APK"
+            SIGN_STATUS="UNSIGNED (set KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD secrets to sign & publish to GitHub Releases)"
+          fi
 
           APK_SIZE=$(du -h "$OUT_APK" | awk '{print $1}')
           (cd "$(dirname "$OUT_APK")" && sha256sum "$(basename "$OUT_APK")" > SHA256SUMS.txt)
           SHA256=$(awk '{print $1}' "$(dirname "$OUT_APK")/SHA256SUMS.txt")
           cat "$(dirname "$OUT_APK")/SHA256SUMS.txt"
 
+          SO_COUNT=$(printf '%s\n' "$ARM64_LIBS" | grep -c . || true)
           {
-            echo "### Release APK Verified (ARMv8 / arm64-v8a)"
+            echo "### ARMv8 (arm64-v8a) Release APK Summary"
             echo "- **File:** \`$(basename "$OUT_APK")\` ($APK_SIZE)"
-            echo "- **Target ABI:** \`arm64-v8a\` only (non-ARM64 libs rejected)"
-            echo "- **Optimizations:** R8 minification, resource shrinking, zipalign page alignment"
-            echo "- **SHA-256:** \`$SHA256\`"
+            echo "- **Target ABI:** \`arm64-v8a\` only ($SO_COUNT native ELF 64-bit AArch64 libraries verified)"
+            echo "- **Optimizations:** R8 code shrinking/optimization, resource shrinking, $ALIGN_LABEL"
+            echo "- **Signature:** $SIGN_STATUS"
+            echo "- **APK SHA-256:** \`$SHA256\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
+          if [ "$IS_TAG" = "true" ]; then
+            TAG_NAME="$REF_NAME"
+          else
+            TAG_NAME="v${VERSION}"
+          fi
           echo "apk_path=$OUT_APK" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
 
-      - name: Cleanup keystore from runner
+      - name: Cleanup keystores from runner
         if: always()
-        run: rm -f "${{ github.workspace }}/my-upload-key.jks"
+        run: rm -f "${{ github.workspace }}/my-upload-key.jks" "${RUNNER_TEMP}/orig-upload-key.jks"
 
-      - name: Upload release APK & SHA-256 checksum
+      - name: Upload ARMv8 release APK artifact & SHA-256 checksum
         uses: actions/upload-artifact@v7
         with:
-          name: i2p-browser-v${{ steps.sign.outputs.version }}-arm64-v8a
+          name: i2p-browser-v${{ steps.pack.outputs.version }}-arm64-v8a${{ steps.keystore.outputs.signed == 'true' && '' || '-UNSIGNED' }}
           path: |
-            ${{ steps.sign.outputs.apk_path }}
+            ${{ steps.pack.outputs.apk_path }}
             app/build/outputs/apk/release/SHA256SUMS.txt
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish signed ARMv8 APK to GitHub Releases
+        if: steps.keystore.outputs.signed == 'true'
         uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ steps.pack.outputs.tag_name }}
+          name: i2p Browser ${{ steps.pack.outputs.tag_name }} (ARMv8 Signed)
+          make_latest: 'true'
           files: |
-            ${{ steps.sign.outputs.apk_path }}
+            ${{ steps.pack.outputs.apk_path }}
             app/build/outputs/apk/release/SHA256SUMS.txt
           generate_release_notes: true

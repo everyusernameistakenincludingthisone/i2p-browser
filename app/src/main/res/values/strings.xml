@@ -1,0 +1,30 @@
+<resources>
+    <string name="app_name">i2p Browser</string>
+    <string name="kill_switch_channel_name">Kill Switch Controls</string>
+    <string name="kill_switch_channel_desc">Persistent quick-action bar to immediately sever connections and wipe your active session.</string>
+    <string name="kill_switch_notif_title">i2p Browser Active</string>
+    <string name="kill_switch_notif_text">Traffic locked to external I2P router (.i2p only)</string>
+    <string name="kill_switch_action_wipe">KILL SWITCH</string>
+    <string name="tile_kill_switch_label">I2P Kill Switch</string>
+    <string name="tile_private_tab_label">Private .i2p Tab</string>
+    <string name="shortcut_private_tab">New Private Tab</string>
+    <string name="shortcut_kill_switch">Kill Switch</string>
+    <string name="content_desc_back">Navigate back</string>
+    <string name="content_desc_forward">Navigate forward</string>
+    <string name="content_desc_reload">Reload page</string>
+    <string name="content_desc_stop">Stop loading</string>
+    <string name="content_desc_home">Go to start page</string>
+    <string name="content_desc_tabs">Open tabs switcher</string>
+    <string name="content_desc_menu">Open browser menu</string>
+    <string name="content_desc_shield">Site privacy shield</string>
+    <string name="content_desc_burn">Burn active session</string>
+    <string name="content_desc_qr">QR code share or scan</string>
+    <string name="content_desc_kill_switch">Emergency kill switch</string>
+    <string name="content_desc_reader">Toggle reader mode</string>
+    <string name="content_desc_bookmark">Toggle bookmark</string>
+    <string name="content_desc_search">Search or enter .i2p address</string>
+    <string name="content_desc_orientation">Toggle screen orientation</string>
+    <string name="content_desc_close">Close</string>
+    <string name="content_desc_add">Add</string>
+</resources>
+

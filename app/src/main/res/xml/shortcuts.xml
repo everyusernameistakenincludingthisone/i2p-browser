@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_private_tab"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_private_tab"
+        android:shortcutLongLabel="@string/shortcut_private_tab">
+        <intent
+            android:action="com.aistudio.i2pbrowser.ACTION_PRIVATE_TAB"
+            android:targetPackage="com.aistudio.i2pbrowser.x7k9q2"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="kill_switch"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_kill_switch"
+        android:shortcutLongLabel="@string/shortcut_kill_switch">
+        <intent
+            android:action="com.aistudio.i2pbrowser.ACTION_KILL_SWITCH"
+            android:targetPackage="com.aistudio.i2pbrowser.x7k9q2"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+</shortcuts>

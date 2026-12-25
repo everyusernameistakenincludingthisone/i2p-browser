@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="apk_share" path="apk_share/" />
+    <files-path name="downloads" path="downloads/" />
+    <files-path name="offline_pages" path="offline_pages/" />
+</paths>

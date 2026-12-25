@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Strict base config: trust system CAs only, allow cleartext solely for
+         end-to-end garlic-encrypted .i2p HTTP eepsites and loopback proxy/console.
+         Clearnet hosts are blocked at the application proxy & URL policy layer. -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -1,0 +1,6 @@
+{
+  "name": "i2p Browser",
+  "description": "Hardened, everyday consumer Android browser exclusively for .i2p sites via an external I2P router with fail-closed isolation, Cyberpunk Edgerunner AMOLED UI, and full modern browser parity.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

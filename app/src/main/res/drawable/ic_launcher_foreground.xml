@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Compact 58dp safe-zone placement inside 108dp adaptive canvas prevents launcher zoom -->
     <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/ic_i2p_browser_foreground_1798226420556"
+        android:width="58dp"
+        android:height="58dp"
+        android:drawable="@drawable/ic_i2p_joker_cyan_1798228292111"
         android:gravity="center" />
 </layer-list>
